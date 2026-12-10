@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+dist/
+.next/
+out/
+*.tsbuildinfo
+
+# Runtime database & uploaded user files
+data/
+apps/api/data/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

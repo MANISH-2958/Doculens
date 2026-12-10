@@ -1,0 +1,24 @@
+{
+  "name": "doculens-rag",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private, version-aware, table-aware RAG workspace for chatting with documents",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c cyan,magenta \"npm run dev --workspace=@doculens/api\" \"npm run dev --workspace=@doculens/web\"",
+    "build": "npm run build --workspace=@doculens/shared && npm run build --workspace=@doculens/api && npm run build --workspace=@doculens/web",
+    "start": "concurrently -k -n API,WEB -c cyan,magenta \"npm run start --workspace=@doculens/api\" \"npm run start --workspace=@doculens/web\"",
+    "test": "npm test --workspace=@doculens/api",
+    "typecheck": "npm run typecheck --workspace=@doculens/shared && npm run typecheck --workspace=@doculens/api && npm run typecheck --workspace=@doculens/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}
