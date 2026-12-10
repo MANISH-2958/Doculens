@@ -47,6 +47,134 @@ function isCatalogQuestion(query: string): boolean {
   );
 }
 
+function isOverviewOrIdentityQuestion(query: string): 'identity' | 'overview' | null {
+  const q = query.trim();
+  if (
+    /^\s*(name|who|author|person|candidate)\s*[?.!]*$/i.test(q) ||
+    /\b(name of (the )?(person|candidate|author|owner|applicant)|who is this|whose (resume|cv|document|file)|who wrote this)\b/i.test(
+      q
+    )
+  ) {
+    return 'identity';
+  }
+  if (
+    /\b(summar(y|ize)|overview|what is this (doc|document|file|pdf|resume)|what'?s in this (doc|document|file)|about this (doc|document|file))\b/i.test(
+      q
+    )
+  ) {
+    return 'overview';
+  }
+  return null;
+}
+
+function answerOverviewOrIdentity(
+  db: DatabaseSync,
+  userId: string,
+  scopedDocumentIds: string[],
+  intent: 'identity' | 'overview'
+): GeneratedAnswer | null {
+  const hasScope = scopedDocumentIds.length > 0;
+  const scopeClause = hasScope
+    ? `AND d.id IN (${scopedDocumentIds.map(() => '?').join(', ')})`
+    : '';
+  const args = hasScope ? [userId, ...scopedDocumentIds] : [userId];
+
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        c.id AS chunk_id,
+        c.document_id,
+        d.title AS document_title,
+        c.version_id,
+        dv.version_number,
+        dv.summary,
+        dv.headings_json,
+        c.page_start,
+        c.page_end,
+        c.section_title,
+        c.block_type,
+        c.content
+      FROM documents d
+      INNER JOIN document_versions dv ON dv.id = d.active_version_id
+      INNER JOIN chunks c ON c.version_id = dv.id AND c.chunk_index = 0
+      WHERE d.user_id = ? AND dv.is_active = 1 AND c.is_active = 1 ${scopeClause}
+      ORDER BY d.updated_at DESC
+      LIMIT 5
+    `
+    )
+    .all(...args) as Array<{
+    chunk_id: string;
+    document_id: string;
+    document_title: string;
+    version_id: string;
+    version_number: number;
+    summary: string;
+    headings_json: string;
+    page_start: number;
+    page_end: number;
+    section_title: string | null;
+    block_type: 'text' | 'table';
+    content: string;
+  }>;
+
+  if (rows.length === 0) return null;
+
+  const retrieved: RetrievedChunk[] = rows.map((r) => ({
+    chunkId: r.chunk_id,
+    documentId: r.document_id,
+    documentTitle: r.document_title,
+    versionId: r.version_id,
+    versionNumber: r.version_number,
+    pageStart: r.page_start,
+    pageEnd: r.page_end,
+    sectionTitle: r.section_title,
+    blockType: r.block_type,
+    content: r.content,
+    score: 1.0,
+    lexicalOverlap: 1.0,
+  }));
+
+  if (intent === 'identity') {
+    const bullets = rows.map((r, i) => {
+      const openingLines = r.content
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' — ');
+      return `- **${r.document_title}** (v${r.version_number}): ${openingLines} [${i + 1}]`;
+    });
+    return {
+      content: `Based on the document title and opening header:\n\n${bullets.join('\n\n')}`,
+      citations: buildCitationList(
+        retrieved,
+        retrieved.map((_, i) => i + 1)
+      ),
+      confidence: 'high',
+      abstained: false,
+      providerUsed: 'extractive-grounded',
+    };
+  }
+
+  const bullets = rows.map((r, i) => {
+    const headings = (JSON.parse(r.headings_json || '[]') as string[]).slice(0, 5);
+    const headingNote = headings.length > 0 ? ` (Sections: ${headings.join(', ')})` : '';
+    return `- **${r.document_title}** (v${r.version_number})${headingNote}: ${r.summary} [${i + 1}]`;
+  });
+
+  return {
+    content: `Here is an overview of your active document(s):\n\n${bullets.join('\n\n')}`,
+    citations: buildCitationList(
+      retrieved,
+      retrieved.map((_, i) => i + 1)
+    ),
+    confidence: 'high',
+    abstained: false,
+    providerUsed: 'extractive-grounded',
+  };
+}
+
 function answerCatalogQuestion(
   db: DatabaseSync,
   userId: string,
@@ -108,7 +236,7 @@ function answerCatalogQuestion(
  */
 function synthesizeExtractiveAnswer(
   chunks: RetrievedChunk[],
-  queryTerms: string[]
+  matchTerms: string[]
 ): GeneratedAnswer {
   const selectedBlocks: Array<{ idx: number; text: string; overlapCount: number }> = [];
 
@@ -123,7 +251,7 @@ function synthesizeExtractiveAnswer(
         const body = lines.slice(2);
         const matchingRows = body.filter((row) => {
           const lower = row.toLowerCase();
-          return queryTerms.some((t) => lower.includes(t));
+          return matchTerms.some((t) => lower.includes(t));
         });
         const chosenRows = matchingRows.length > 0 ? matchingRows.slice(0, 8) : body.slice(0, 5);
         const tableSnippet = [...header, ...chosenRows].join('\n');
@@ -139,12 +267,12 @@ function synthesizeExtractiveAnswer(
     const sentences = ch.content
       .split(/(?<=[.!?])\s+|\n+/)
       .map((s) => s.trim())
-      .filter((s) => s.length >= 12);
+      .filter((s) => s.length >= 4);
 
     const scoredSentences = sentences
       .map((s) => {
         const lower = s.toLowerCase();
-        const hits = queryTerms.filter((t) => lower.includes(t)).length;
+        const hits = matchTerms.filter((t) => lower.includes(t)).length;
         return { s, hits };
       })
       .filter((item) => item.hits > 0)
@@ -159,6 +287,13 @@ function synthesizeExtractiveAnswer(
         idx,
         text: `${topExcerpt} [${idx}]`,
         overlapCount: scoredSentences[0]!.hits,
+      });
+    } else if (ch.lexicalOverlap >= 0.3 && sentences.length > 0) {
+      // Matched via section/document title — quote opening lines of the matched chunk
+      selectedBlocks.push({
+        idx,
+        text: `${sentences.slice(0, 3).join(' ')} [${idx}]`,
+        overlapCount: 1,
       });
     }
   }
@@ -318,6 +453,13 @@ export async function answerQuestionWithRag(
   });
 
   if (!retrieval.sufficientEvidence || retrieval.chunks.length === 0) {
+    // Handle high-level document identity/overview questions when no external LLM is configured
+    const intent = isOverviewOrIdentityQuestion(params.query);
+    if (intent) {
+      const overviewAns = answerOverviewOrIdentity(db, params.userId, scopeIds, intent);
+      if (overviewAns) return overviewAns;
+    }
+
     return {
       content: ABSTENTION_MESSAGE,
       citations: [],
@@ -362,7 +504,7 @@ export async function answerQuestionWithRag(
       // Verify citations: if the LLM produced a factual answer with zero valid citations,
       // fall back to extractive grounded mode rather than returning uncited LLM claims!
       if (citedNums.length === 0) {
-        return synthesizeExtractiveAnswer(retrieval.chunks, retrieval.queryTerms);
+        return synthesizeExtractiveAnswer(retrieval.chunks, retrieval.expandedTerms);
       }
 
       const citations = buildCitationList(retrieval.chunks, citedNums);
@@ -379,5 +521,5 @@ export async function answerQuestionWithRag(
     }
   }
 
-  return synthesizeExtractiveAnswer(retrieval.chunks, retrieval.queryTerms);
+  return synthesizeExtractiveAnswer(retrieval.chunks, retrieval.expandedTerms);
 }

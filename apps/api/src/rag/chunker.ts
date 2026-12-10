@@ -131,8 +131,9 @@ export function chunkParsedBlocks(blocks: ParsedBlock[]): ChunkDraft[] {
     const cleanContent = block.content.trim();
     if (!cleanContent) continue;
 
-    // Flush if section changed so chunks stay topically cohesive
-    if (pendingText && block.sectionTitle !== pendingSection) {
+    // Flush only if section changed AND pendingText already has substantial body content
+    // (keeps short heading lines attached to the paragraph that follows them)
+    if (pendingText && block.sectionTitle !== pendingSection && pendingText.length >= 180) {
       flushText();
     }
 

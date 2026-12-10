@@ -21,17 +21,35 @@ export interface RetrievalResult {
   chunks: RetrievedChunk[];
   sufficientEvidence: boolean;
   queryTerms: string[];
+  expandedTerms: string[];
 }
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'by', 'can', 'could', 'did', 'do', 'does',
-  'for', 'from', 'had', 'has', 'have', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'may',
-  'me', 'my', 'no', 'not', 'of', 'on', 'or', 'our', 'out', 'please', 'shall', 'should', 'so',
-  'some', 'such', 'tell', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these',
+  'for', 'from', 'had', 'has', 'have', 'here', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its',
+  'may', 'me', 'my', 'no', 'not', 'of', 'on', 'or', 'our', 'out', 'please', 'shall', 'should',
+  'so', 'some', 'such', 'tell', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these',
   'they', 'this', 'those', 'to', 'up', 'us', 'was', 'we', 'were', 'what', 'when', 'where',
   'which', 'who', 'why', 'will', 'with', 'would', 'you', 'your', 'about', 'according', 'document',
   'documents', 'file', 'files', 'page', 'section', 'table', 'list', 'show', 'explain', 'give',
 ]);
+
+const SYNONYM_GROUPS: Record<string, string[]> = {
+  contact: ['email', 'gmail', 'phone', 'mobile', 'linkedin', 'github', 'address'],
+  email: ['mail', 'gmail', 'contact'],
+  phone: ['mobile', 'tel', 'contact', 'call'],
+  salary: ['compensation', 'ctc', 'stipend', 'pay', 'wage', 'package'],
+  cost: ['price', 'fee', 'amount', 'rate', 'charge', 'monthly', 'annual'],
+  price: ['cost', 'fee', 'amount', 'rate', 'tier'],
+  education: ['degree', 'university', 'college', 'institute', 'school', 'cgpa', 'gpa'],
+  college: ['university', 'institute', 'education', 'school'],
+  experience: ['work', 'internship', 'intern', 'job', 'career', 'employment', 'role'],
+  job: ['experience', 'role', 'developer', 'engineer', 'intern', 'employment'],
+  skills: ['technologies', 'tech', 'stack', 'languages', 'frameworks', 'tools'],
+  projects: ['built', 'developed', 'application', 'app', 'platform', 'github'],
+  refund: ['return', 'cancellation', 'reimbursement', 'money-back'],
+  deadline: ['due', 'date', 'timeline', 'duration', 'window'],
+};
 
 export function extractQueryTerms(query: string): string[] {
   const tokens = query
@@ -43,30 +61,62 @@ export function extractQueryTerms(query: string): string[] {
   return [...new Set(tokens)];
 }
 
-function buildFtsQueries(terms: string[]): { strictQuery: string | null; relaxedQuery: string | null } {
-  const safeTerms = terms
-    .map((t) => t.replace(/"/g, '').trim())
-    .filter((t) => t.length >= 2)
-    .slice(0, 12);
+export function expandQueryTerms(terms: string[]): string[] {
+  const expanded = new Set(terms);
+  for (const t of terms) {
+    const syns = SYNONYM_GROUPS[t];
+    if (syns) {
+      for (const s of syns) expanded.add(s);
+    }
+  }
+  return [...expanded];
+}
 
-  if (safeTerms.length === 0) {
+function buildFtsQueries(
+  terms: string[],
+  expandedTerms: string[]
+): { strictQuery: string | null; relaxedQuery: string | null } {
+  const clean = (list: string[]) =>
+    list
+      .map((t) => t.replace(/["*]/g, '').trim())
+      .filter((t) => t.length >= 2)
+      .slice(0, 16);
+
+  const core = clean(terms);
+  const exp = clean(expandedTerms);
+
+  if (core.length === 0) {
     return { strictQuery: null, relaxedQuery: null };
   }
 
-  const quoted = safeTerms.map((t) => `"${t}"`);
-  const strictQuery = quoted.length >= 2 ? quoted.slice(0, 6).join(' AND ') : quoted[0]!;
-  const relaxedQuery = quoted.join(' OR ');
+  const strictQuoted = core.map((t) => `"${t}"`);
+  const strictQuery = strictQuoted.length >= 2 ? strictQuoted.slice(0, 6).join(' AND ') : strictQuoted[0]!;
+  // Use prefix matching for terms >= 4 chars so plural/verb forms match reliably
+  const relaxedTokens = exp.map((t) => (t.length >= 4 && /^[a-z0-9]+$/i.test(t) ? `${t}*` : `"${t}"`));
+  const relaxedQuery = relaxedTokens.join(' OR ');
   return { strictQuery, relaxedQuery };
 }
 
-function computeLexicalOverlap(queryTerms: string[], content: string, sectionTitle: string | null): number {
+function computeConceptOverlap(
+  queryTerms: string[],
+  content: string,
+  sectionTitle: string | null,
+  docTitle: string
+): number {
   if (queryTerms.length === 0) return 0;
-  const hay = `${sectionTitle ?? ''} ${content}`.toLowerCase();
-  let matched = 0;
+  const hay = `${docTitle} ${sectionTitle ?? ''} ${content}`.toLowerCase();
+  let score = 0;
   for (const term of queryTerms) {
-    if (hay.includes(term)) matched++;
+    if (hay.includes(term)) {
+      score += 1;
+      continue;
+    }
+    const syns = SYNONYM_GROUPS[term];
+    if (syns && syns.some((s) => hay.includes(s))) {
+      score += 0.85;
+    }
   }
-  return matched / queryTerms.length;
+  return score / queryTerms.length;
 }
 
 interface ActiveChunkRow {
@@ -96,7 +146,8 @@ export async function retrieveActiveChunks(
 ): Promise<RetrievalResult> {
   const topK = params.topK ?? 6;
   const queryTerms = extractQueryTerms(params.query);
-  const { strictQuery, relaxedQuery } = buildFtsQueries(queryTerms);
+  const expandedTerms = expandQueryTerms(queryTerms);
+  const { strictQuery, relaxedQuery } = buildFtsQueries(queryTerms, expandedTerms);
 
   const scopeIds = (params.scopedDocumentIds ?? []).filter(Boolean);
   const hasScope = scopeIds.length > 0;
@@ -114,8 +165,7 @@ export async function retrieveActiveChunks(
     }
   >();
 
-  // 1. Lexical FTS5 BM25 retrieval (strict AND first, then relaxed OR)
-  // Always joins documents + document_versions with strict user_id and is_active = 1
+  // 1. Lexical FTS5 BM25 retrieval (strict AND first, then relaxed OR with synonyms & prefixes)
   const runFts = (ftsExpr: string, weight: number) => {
     const sql = `
       SELECT
@@ -169,16 +219,16 @@ export async function retrieveActiveChunks(
 
   if (strictQuery) {
     try {
-      runFts(strictQuery, 1.25);
+      runFts(strictQuery, 1.35);
     } catch {
-      // Ignore malformed FTS syntax edge cases and rely on relaxed / fallback
+      // Ignore FTS syntax edge cases
     }
   }
   if (relaxedQuery) {
     try {
       runFts(relaxedQuery, 1.0);
     } catch {
-      // Ignore malformed FTS syntax edge cases
+      // Ignore FTS syntax edge cases
     }
   }
 
@@ -248,16 +298,19 @@ export async function retrieveActiveChunks(
   const numericTokens = lowerQuery.match(/\$?\d[\d.,%-]*/g) ?? [];
 
   for (const item of candidateMap.values()) {
-    const overlap = computeLexicalOverlap(queryTerms, item.row.content, item.row.section_title);
+    const overlap = computeConceptOverlap(
+      queryTerms,
+      item.row.content,
+      item.row.section_title,
+      item.row.document_title
+    );
     let boost = 0;
 
-    // Boost exact numeric/identifier matches (critical for contracts & tables)
     const lowerContent = item.row.content.toLowerCase();
     for (const num of numericTokens) {
       if (lowerContent.includes(num)) boost += 0.015;
     }
 
-    // Slight boost if query asks about tabular/pricing/schedule data and chunk is a table
     if (
       item.row.block_type === 'table' &&
       /\b(table|rate|price|cost|fee|tier|schedule|plan|amount|row|column|total|limit|salary|quarter)\b/i.test(
@@ -267,7 +320,6 @@ export async function retrieveActiveChunks(
       boost += 0.008;
     }
 
-    // Combine RRF + overlap + cosine signal
     const combinedScore =
       item.rrfScore + overlap * 0.03 + (item.cosine ? Math.max(0, item.cosine) * 0.025 : 0) + boost;
 
@@ -290,15 +342,12 @@ export async function retrieveActiveChunks(
   ranked.sort((a, b) => b.score - a.score);
   const topChunks = ranked.slice(0, topK);
 
-  // Abstention gate:
-  // If we retrieved nothing, OR top lexical overlap is 0 and vector cosine is weak (< 0.36),
-  // we do not have sufficient evidence to answer safely.
   const best = topChunks[0];
   const bestCosine = best ? candidateMap.get(best.chunkId)?.cosine ?? 0 : 0;
   const sufficientEvidence = Boolean(
     best &&
-      (best.lexicalOverlap >= (queryTerms.length <= 2 ? 0.5 : 0.25) ||
-        bestCosine >= 0.42 ||
+      (best.lexicalOverlap >= (queryTerms.length <= 2 ? 0.3 : 0.2) ||
+        bestCosine >= 0.4 ||
         (queryTerms.length === 0 && topChunks.length > 0))
   );
 
@@ -306,5 +355,6 @@ export async function retrieveActiveChunks(
     chunks: topChunks,
     sufficientEvidence,
     queryTerms,
+    expandedTerms,
   };
 }

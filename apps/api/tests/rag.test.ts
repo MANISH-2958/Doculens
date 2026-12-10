@@ -319,4 +319,28 @@ describe('DocuLens End-to-End RAG & Security Suite', () => {
     assert.equal(unrelated.assistantMessage.abstained, true);
     assert.equal(unrelated.assistantMessage.citations.length, 0);
   });
+
+  it('answers header/identity, overview, and synonym queries in extractive mode without false abstention', async () => {
+    const user = await signupUser('resume@example.com', 'Resume Tester');
+
+    const upload = await uploadFile(
+      user.token,
+      'JANE_DOE_RESUME.md',
+      '# JANE DOE\n\nSenior Backend Engineer\nEmail: jane@example.com | Phone: +1-555-0100\n\n## Experience\n\nBuilt distributed TypeScript services.'
+    );
+    assert.equal(upload.status, 201);
+
+    const nameAns = await askQuestion(user.token, 'name of person here');
+    assert.equal(nameAns.assistantMessage.abstained, false);
+    assert.ok(String(nameAns.assistantMessage.content).includes('JANE DOE'));
+    assert.ok(nameAns.assistantMessage.citations.length >= 1);
+
+    const contactAns = await askQuestion(user.token, 'contact details');
+    assert.equal(contactAns.assistantMessage.abstained, false);
+    assert.ok(String(contactAns.assistantMessage.content).includes('jane@example.com'));
+
+    const summaryAns = await askQuestion(user.token, 'summarize this document');
+    assert.equal(summaryAns.assistantMessage.abstained, false);
+    assert.ok(summaryAns.assistantMessage.citations.length >= 1);
+  });
 });
