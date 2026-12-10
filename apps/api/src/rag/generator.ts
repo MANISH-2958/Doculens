@@ -400,9 +400,16 @@ async function callExternalLlm(
       });
       if (!resp.ok) return null;
       const data = (await resp.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
       };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const text = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+        .trim();
       return text ? { text, providerLabel: `gemini:${config.geminiChatModel}` } : null;
     }
   } catch {

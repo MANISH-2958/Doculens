@@ -91,8 +91,8 @@ export function loadConfig(): AppConfig {
     openaiChatModel: process.env.OPENAI_CHAT_MODEL?.trim() || 'gpt-4o-mini',
     openaiEmbedModel: process.env.OPENAI_EMBED_MODEL?.trim() || 'text-embedding-3-small',
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() ?? '',
-    geminiChatModel: process.env.GEMINI_CHAT_MODEL?.trim() || 'gemini-2.5-flash',
-    geminiEmbedModel: process.env.GEMINI_EMBED_MODEL?.trim() || 'text-embedding-004',
+    geminiChatModel: process.env.GEMINI_CHAT_MODEL?.trim() || 'gemini-3.5-flash',
+    geminiEmbedModel: process.env.GEMINI_EMBED_MODEL?.trim() || 'gemini-embedding-001',
     maxUploadBytes: Number(process.env.MAX_UPLOAD_BYTES ?? 25 * 1024 * 1024),
   };
 }

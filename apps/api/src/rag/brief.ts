@@ -148,9 +148,15 @@ Respond ONLY with valid JSON matching:
       });
       if (resp.ok) {
         const data = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          }>;
         };
-        raw = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const parts = data.candidates?.[0]?.content?.parts ?? [];
+        raw = parts
+          .filter((p) => !p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('');
       }
     }
 
